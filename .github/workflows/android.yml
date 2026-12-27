@@ -5,11 +5,29 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Unpack english-app zip
+        run: |
+          Z=$(ls -t english-app*.zip 2>/dev/null | head -1)
+          if [ -n "$Z" ]; then
+            mkdir -p /tmp/z && unzip -q -o "$Z" -d /tmp/z
+            rm -rf /tmp/z/english-main/.github
+            cp -r /tmp/z/english-main/. .
+            rm -f english-app*.zip
+            git config user.name "github-actions"
+            git config user.email "actions@users.noreply.github.com"
+            git add -A
+            git commit -m "Update app" || true
+            git push || echo "::warning::could not save the unpacked files"
+          fi
 
       - uses: actions/setup-node@v4
         with:
@@ -20,32 +38,44 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Prepare web files
-        run: |
-          mkdir -p www
-          cp index.html ads.js tts.js www/
-          sed -i 's#<head>#<head><script src="tts.js"></script>#' www/index.html
-          sed -i 's#</body>#<script src="ads.js"></script></body>#' www/index.html
-
       - name: Add Capacitor and plugins
         run: |
           npm init -y
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor-community/admob@6 @capacitor-community/text-to-speech@5
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/app@6 @capacitor/local-notifications@6 @capacitor-community/admob@6 @capacitor-community/text-to-speech@5
+          npm install @capacitor-community/speech-recognition@6 || npm install @capacitor-community/speech-recognition --legacy-peer-deps || echo "::warning::speech recognition plugin not installed"
+
+      - name: Prepare web files
+        run: |
+          mkdir -p www
+          cp *.html *.css *.js *.json *.png www/
+          rm -f www/package*.json www/sw*.js www/capacitor.config.json
+          cp node_modules/@capacitor/core/dist/capacitor.js www/
+          sed -i 's#<script src="native.js">#<script src="capacitor.js"></script><script src="native.js">#' www/index.html
           npx cap add android
           npx cap sync android
 
-      - name: Add AdMob app id
+      - name: Permissions, icon and version
         run: |
           M=android/app/src/main/AndroidManifest.xml
-          sed -i 's#</application>#<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-3940256099942544~3347511713"/></application>#' $M
+          sed -i 's#</application>#<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-3940256099942544~3347511713"/></application><uses-permission android:name="android.permission.RECORD_AUDIO"/><queries><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>#' $M
+          cp -r android-icons/* android/app/src/main/res/
+          sed -i 's/versionCode 1$/versionCode ${{ github.run_number }}/' android/app/build.gradle
+
+      - name: Use the fixed signing key
+        env:
+          KEY: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > ~/.android/debug.keystore; else echo "::warning::DEBUG_KEYSTORE_B64 is missing"; fi
 
       - name: Build APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../english.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: english-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: english.apk
